@@ -1,90 +1,32 @@
-# inventory-api CI/CD
-#   Stage 1  SecretScan  - gitleaks scans the full git history. Any finding fails the run.
-#   Stage 2  Build       - runs only if Stage 1 passes.
-#   Stage 3  Deploy      - pulls secrets from Azure Key Vault and smoke-tests the app (main only).
+# Starter pipeline
+# Start with a minimal pipeline that you can customize to build and deploy your code.
+# Add steps that build, run tests, deploy, and more:
+# https://aka.ms/yaml
 
 trigger:
-  branches:
-    include: [ main ]
-
-pr:
-  branches:
-    include: [ main ]
-
-variables:
-  GITLEAKS_VERSION: '8.30.1'
-  appRoot: 'inventory-api'                     # folder that holds the application in this repo
-  reportPath: '$(Build.ArtifactStagingDirectory)/gitleaks-report.json'
-  # --- set these two before enabling Stage 3 ---
-  azureServiceConnection: 'sc-inventory-api'   # Azure Resource Manager service connection name
-  keyVaultName: 'kv-inventory-demo'            # Key Vault name (not the URL)
+- main
 
 pool:
   vmImage: ubuntu-latest
 
-stages:
-# ---------------------------------------------------------------------
-- stage: SecretScan
-  displayName: 'Stage 1 - Secret scan (gitleaks)'
-  jobs:
-  - job: Gitleaks
-    displayName: 'Scan repository history'
-    steps:
-    - checkout: self
-      fetchDepth: 0          # full history: secrets in old commits must be found too
-      clean: true
-
-    - bash: |
-        set -euo pipefail
-        INSTALL_DIR="$(Agent.ToolsDirectory)/gitleaks/$(GITLEAKS_VERSION)"
-        if [ ! -x "$INSTALL_DIR/gitleaks" ]; then
-          GITLEAKS_VERSION="$(GITLEAKS_VERSION)" INSTALL_DIR="$INSTALL_DIR" \
-            bash "$(appRoot)/scripts/install-gitleaks.sh"
-        fi
-        echo "##vso[task.prependpath]$INSTALL_DIR"
-      displayName: 'Install gitleaks $(GITLEAKS_VERSION)'
-
-    - bash: |
-        set -uo pipefail
-        CONFIG="$(appRoot)/.gitleaks.toml"
-        BASELINE="$(appRoot)/gitleaks-baseline.json"
-        REPORT="$(reportPath)"
-
-        if [ ! -f "$CONFIG" ]; then
-          echo "##vso[task.logissue type=error]gitleaks config not found at $CONFIG"
-          exit 2
-        fi
-
-        # Scan the whole repository (all folders, all commits)
-        ARGS=(git . --config "$CONFIG" --redact --verbose --no-banner
-              --report-format json --report-path "$REPORT" --exit-code 1)
-        if [ -f "$BASELINE" ]; then
-          echo "Baseline found - previously accepted findings will be ignored."
-          ARGS+=(--baseline-path "$BASELINE")
-        fi
-
-        gitleaks "${ARGS[@]}"
-        RC=$?
-
-        if [ -f "$REPORT" ]; then
-          echo "##vso[task.setvariable variable=reportExists]true"
-        fi
-
-        if [ $RC -eq 0 ]; then
-          echo "No secrets detected."
-        elif [ -f "$REPORT" ]; then
-          COUNT=$(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1]))))" "$REPORT" 2>/dev/null || echo "?")
-          echo "##vso[task.logissue type=error]gitleaks found ${COUNT} secret(s). Pipeline stopped. See artifact 'gitleaks-report'."
-          exit 1
-        else
-          echo "##vso[task.logissue type=error]gitleaks did not complete (exit code $RC). See the log above."
-          exit $RC
-        fi
-      displayName: 'Run gitleaks (fail on findings)'
-
-    - task: PublishPipelineArtifact@1
-      displayName: 'Publish gitleaks report'
-      condition: and(succeededOrFailed(), eq(variables['reportExists'], 'true'))
-      inputs:
-        targetPath: '$(reportPath)'
-        artifact: 'gitleaks-report'
+steps: 
+- checkout: self
+- script: |
+    cd $(Agent.TempDirectory)
+    curl -sSL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+    tar -xzf gitleaks.tar.gz
+    ./gitleaks version
+- script: |
+    $(Agent.TempDirectory)/gitleaks git . \
+      --config .gitleaks.toml \
+      --redact --verbose \
+      --report-format json \
+      --report-path $(Build.ArtifactStagingDirectory)/gitleaks-report.json
+  displayName: 'Run gitleaks scan'
+- task: PublishPipelineArtifact@1
+  displayName: 'Publish gitleaks report'
+  condition: succeededOrFailed()
+  inputs:
+    targetPath: '$(Build.ArtifactStagingDirectory)/gitleaks-report.json'
+    artifact: 'gitleaks-report'  
+       
